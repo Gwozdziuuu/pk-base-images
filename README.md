@@ -8,6 +8,7 @@ Same layout as the GitLab `base-images` repo: one directory per image.
 | `postgres` | `dhi.io/postgres:18-alpine3.23` | `pk-postgres:18-alpine3.23` |
 | `traefik` | `dhi.io/traefik:3` | `pk-traefik:3` |
 | `ubi10/openjdk-25` | `registry.access.redhat.com/ubi10/openjdk-25:1.24` | `pk-ubi10-openjdk-25:1.24` |
+| `keycloak` | built: `keycloak/Dockerfile` (DHI Keycloak, slimmed, no shell), tag = `version` | `pk-keycloak:26.8.2-5` |
 | `ubi10/openjdk-25-runtime` | `registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24` | `pk-ubi10-openjdk-25-runtime:1.24` |
 
 ## Files in an image directory
