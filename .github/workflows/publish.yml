@@ -20,8 +20,9 @@ on:
 permissions:
   contents: read
 
+# One queue per directory (manual runs) or per commit: a pending run is never dropped for another directory.
 concurrency:
-  group: publish
+  group: publish-${{ inputs.dir || github.sha }}
   cancel-in-progress: false
 
 jobs:
