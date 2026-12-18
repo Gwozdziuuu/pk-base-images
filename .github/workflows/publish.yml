@@ -1,0 +1,87 @@
+# Publishes base images to quay.io/mrn_gwzodz/pk-*. Runs ONLY on a push to main (or by hand) -
+# nothing on a schedule, no scanning here: images are checked locally first.
+# One directory per image (same layout as the GitLab base-images repo):
+#   <dir>/version     line 1 = upstream image (proxy: copied 1:1 when this file changes)
+#   <dir>/Dockerfile  own or patched image (build: built and pushed when anything in <dir> changes)
+#   <dir>/postfix     with a Dockerfile: tag = <upstream tag>-<postfix>, e.g. v3.8.1-r1
+# Secrets: QUAY_USERNAME, QUAY_PASSWORD (robot with write access to pk-*);
+#          DHI_USERNAME, DHI_TOKEN (only needed for dhi.io images).
+name: publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dir:
+        description: "Image directory to publish (e.g. postgres or ubi10/openjdk-25)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          INPUT_DIR: ${{ inputs.dir }}
+        run: |
+          dirs=$(find . -name version -not -path './.git/*' -printf '%h\n' | sed 's|^\./||' | sort)
+          if [ -n "${INPUT_DIR:-}" ]; then
+            changed=$(printf '%s/version\n%s/Dockerfile\n' "$INPUT_DIR" "$INPUT_DIR")
+          elif [ -z "${BEFORE:-}" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
+            changed=$(git ls-files)
+          else
+            changed=$(git diff --name-only "$BEFORE" "$GITHUB_SHA")
+          fi
+          jobs='[]'
+          for d in $dirs; do
+            if [ -f "$d/Dockerfile" ]; then
+              grep -q "^$d/" <<< "$changed" && jobs=$(jq -c --arg d "$d" '. + [{dir:$d, mode:"build"}]' <<< "$jobs")
+            fi
+            if head -n 1 "$d/version" | grep -q '/' && grep -qx "$d/version" <<< "$changed"; then
+              jobs=$(jq -c --arg d "$d" '. + [{dir:$d, mode:"proxy"}]' <<< "$jobs")
+            fi
+          done
+          echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
+
+  publish:
+    needs: plan
+    if: needs.plan.outputs.jobs != '[]'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.jobs) }}
+    name: ${{ matrix.mode }} ${{ matrix.dir }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Log in to registries
+        env:
+          DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          echo "$QUAY_PASSWORD" | skopeo login quay.io --username "$QUAY_USERNAME" --password-stdin
+          echo "$QUAY_PASSWORD" | docker login quay.io --username "$QUAY_USERNAME" --password-stdin
+          if [ -n "$DHI_USERNAME" ]; then
+            echo "$DHI_TOKEN" | skopeo login dhi.io --username "$DHI_USERNAME" --password-stdin
+            echo "$DHI_TOKEN" | docker login dhi.io --username "$DHI_USERNAME" --password-stdin
+          fi
+
+      - name: Publish
+        run: scripts/publish.sh "${{ matrix.dir }}" "${{ matrix.mode }}"
