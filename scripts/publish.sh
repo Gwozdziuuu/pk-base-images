@@ -14,10 +14,15 @@ ref=${line%@*}                        # without digest
 tag=${ref##*:}
 case "$mode" in
   proxy)
-    src="docker://$line"
-    if [[ "$line" == *@sha256:* ]]; then src="docker://${ref%:*}@${line#*@}"; fi
-    skopeo copy --all --preserve-digests "$src" "docker://$repo:$tag"
-    echo "proxy: $line -> $repo:$tag"
+    src="$line"
+    if [[ "$line" == *@sha256:* ]]; then src="${ref%:*}@${line#*@}"; fi
+    # imagetools copies the index with all platforms and attestations registry-to-registry,
+    # keeping its digest (skopeo cannot write some upstream indexes, e.g. DHI, without converting them).
+    docker buildx imagetools create --tag "$repo:$tag" "$src"
+    want=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}')
+    got=$(docker buildx imagetools inspect "$repo:$tag" --format '{{json .Manifest.Digest}}')
+    echo "proxy: $line ($want) -> $repo:$tag ($got)"
+    [[ "$want" == "$got" ]] || echo "::warning::$repo:$tag digest $got differs from upstream $want"
     ;;
   build)
     if [[ -f "$dir/postfix" ]]; then dest="$repo:$tag-$(tr -d '[:space:]' < "$dir/postfix")"; else dest="$repo:$line"; fi

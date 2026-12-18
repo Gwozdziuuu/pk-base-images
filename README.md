@@ -11,7 +11,7 @@ Same layout as the GitLab `base-images` repo: one directory per image.
 | `ubi10/openjdk-25-runtime` | `registry.access.redhat.com/ubi10/openjdk-25-runtime:1.24` | `pk-ubi10-openjdk-25-runtime:1.24` |
 
 ## Files in an image directory
-- `version` - line 1 = upstream image. Changing it **copies** the image 1:1 (all architectures, same digest).
+- `version` - line 1 = upstream image. Changing it **copies** the image (all architectures, same digest, via `docker buildx imagetools`).
   It may pin a digest: `dhi.io/postgres:18-alpine3.23@sha256:...`.
 - `Dockerfile` - own or patched image: **built** and pushed when anything in the directory changes.
 - `postfix` - with a Dockerfile: tag = `<upstream tag>-<postfix>` (e.g. `v3.8.1-r1`); without it the tag is the
