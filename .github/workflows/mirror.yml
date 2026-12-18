@@ -1,0 +1,98 @@
+# Copies upstream base images (mirrors/*.env) to quay.io after a vulnerability scan.
+# - The copy keeps the upstream digest (skopeo --preserve-digests), so what was scanned is what is published.
+# - Scan gate: no CRITICAL/HIGH vulnerability that has a fix available. A failing scan publishes nothing.
+# - Runs daily, because upstream (Docker Hardened Images) re-publishes the same tag with every fix.
+# Secrets: DHI_USERNAME, DHI_TOKEN (Docker account, read access to dhi.io),
+#          QUAY_USERNAME, QUAY_PASSWORD (quay robot account with write access to the pk-* repositories).
+name: mirror
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mirrors/**"
+      - ".github/workflows/mirror.yml"
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror
+  cancel-in-progress: false
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    outputs:
+      mirrors: ${{ steps.list.outputs.mirrors }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: list
+        run: |
+          echo "mirrors=$(ls mirrors/*.env | xargs -n1 basename | sed 's/\.env$//' | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  mirror:
+    needs: list
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJson(needs.list.outputs.mirrors) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read mirror definition
+        run: grep -E '^(SOURCE|TARGET|TAG)=' "mirrors/${{ matrix.name }}.env" >> "$GITHUB_ENV"
+
+      - name: Log in to registries
+        env:
+          DHI_USERNAME: ${{ secrets.DHI_USERNAME }}
+          DHI_TOKEN: ${{ secrets.DHI_TOKEN }}
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          echo "$DHI_TOKEN" | skopeo login dhi.io --username "$DHI_USERNAME" --password-stdin
+          echo "$QUAY_PASSWORD" | skopeo login quay.io --username "$QUAY_USERNAME" --password-stdin
+
+      - name: Resolve upstream digest
+        run: |
+          digest=$(skopeo inspect --format '{{.Digest}}' "docker://$SOURCE")
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+          current=$(skopeo inspect --format '{{.Digest}}' "docker://$TARGET:$TAG" 2>/dev/null || true)
+          echo "CURRENT=$current" >> "$GITHUB_ENV"
+          echo "upstream $SOURCE -> $digest, quay $TARGET:$TAG -> ${current:-none}"
+
+      - name: Scan (CRITICAL/HIGH with a fix fails the job)
+        env:
+          TRIVY_USERNAME: ${{ secrets.DHI_USERNAME }}
+          TRIVY_PASSWORD: ${{ secrets.DHI_TOKEN }}
+        run: |
+          image="${SOURCE%:*}@$DIGEST"
+          docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD "$TRIVY_IMAGE" image \
+            --image-src remote --platform linux/amd64 \
+            --severity CRITICAL,HIGH --ignore-unfixed --exit-code 1 \
+            "$image"
+
+      - name: Copy to quay (same digest)
+        if: env.DIGEST != env.CURRENT
+        run: |
+          src="docker://${SOURCE%:*}@$DIGEST"
+          skopeo copy --all --preserve-digests "$src" "docker://$TARGET:$TAG"
+          # Dated tag: keeps every published digest reachable for rollback.
+          skopeo copy --all --preserve-digests "$src" "docker://$TARGET:$TAG-$(date -u +%Y%m%d)"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ${{ matrix.name }}"
+            echo "- source: \`$SOURCE\`"
+            echo "- digest: \`${DIGEST:-unresolved}\`"
+            if [ "${DIGEST:-}" = "${CURRENT:-}" ]; then echo "- quay already up to date: \`$TARGET:$TAG\`"; else echo "- published: \`$TARGET:$TAG\` (+ dated tag)"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
